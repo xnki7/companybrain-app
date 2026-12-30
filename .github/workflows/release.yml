@@ -1,8 +1,8 @@
-# Builds the app from the private code, tries it on a clean Mac, and prepares it here as a draft. Nobody else sees a draft:
+# Signs a version that is waiting here as a draft, so that installed copies accept it. Nobody else sees a draft:
 # a person publishes it on the Releases page, and only then is it offered to everyone.
 #
-# To make a version: raise desktop/version.txt in the code, then write the commit into release.txt here.
-# CODE_KEY can only read the code. UPDATE_KEY signs updates; without it, copies already installed can never be updated again.
+# Write the version into the first line of release.txt and what is new below it. The draft must already hold CompanyBrain.dmg.
+# UPDATE_KEY signs updates; without it, copies already installed can never be updated again.
 name: Release
 on:
   push:
@@ -10,38 +10,21 @@ on:
     paths: [release.txt]
 permissions:
   contents: write
-concurrency: release
 jobs:
-  mac:
-    runs-on: macos-26
-    timeout-minutes: 60
+  sign:
+    runs-on: ubuntu-latest
+    env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
-        with: { path: page }
       - run: |
-          echo "COMMIT=$(head -1 page/release.txt | tr -cd '0-9a-f')" >> "$GITHUB_ENV"
-          tail -n +2 page/release.txt > notes.txt
-      - uses: actions/checkout@v4
-        with: { repository: xnki7/companybrain, ref: "${{ env.COMMIT }}", ssh-key: "${{ secrets.CODE_KEY }}", persist-credentials: false, path: code }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - uses: mamba-org/setup-micromamba@v2
-        with: { init-shell: none }
-      - name: Build
-        working-directory: code
-        env: { UPDATE_KEY: "${{ secrets.UPDATE_KEY }}" }
+          pip install -q cryptography
+          echo "VERSION=$(head -1 release.txt | tr -cd '0-9.')" >> "$GITHUB_ENV"
+          tail -n +2 release.txt > notes.txt
+      - run: gh release download "v$VERSION" --pattern CompanyBrain.dmg
+      - env: { UPDATE_KEY: "${{ secrets.UPDATE_KEY }}" }
         run: |
-          python3 -m pip install -q --break-system-packages cryptography
-          public=$(python3 desktop/sign.py public)
-          env -u UPDATE_KEY desktop/mac/build.sh "$(cat desktop/version.txt)" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml" "$public"
-          cp desktop/build/CompanyBrain.dmg ../
-      - name: Try it
-        working-directory: code
-        env: { UPDATE_KEY: "${{ secrets.UPDATE_KEY }}" }
-        run: desktop/mac/check.sh
-      - name: Prepare the draft
-        env: { UPDATE_KEY: "${{ secrets.UPDATE_KEY }}", GH_TOKEN: "${{ github.token }}" }
-        run: |
-          version=$(cat code/desktop/version.txt)
-          python3 code/desktop/sign.py feed CompanyBrain.dmg "$version" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/CompanyBrain.dmg" "$(cat notes.txt)" > appcast.xml
-          gh release create "v$version" --repo "$GITHUB_REPOSITORY" --draft --title "CompanyBrain $version" --notes-file notes.txt CompanyBrain.dmg appcast.xml
+          [ "$(python3 sign.py public)" = "$(cat update-key.pub)" ]
+          python3 sign.py feed CompanyBrain.dmg "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/CompanyBrain.dmg" "$(cat notes.txt)" > appcast.xml
+      - run: |
+          gh release upload "v$VERSION" appcast.xml --clobber
+          gh release edit "v$VERSION" --notes-file notes.txt
